@@ -225,6 +225,7 @@ node src/cli.js --help
 | `--screen` | teste le pool contre le panneau et affiche en direct / défié (cloudflare) / mort par sortie ; les sorties défiées peuvent toujours générer, la génération se déroule dans Chrome sur celles-ci |
 | `--verify` | vérifie en direct `keys.txt` ; les clés mortes sont écrites dans `keys-dead.txt` |
 | `--quota` | affiche l'utilisation du niveau gratuit (`x-th-free-used-pct`) et l'heure de réinitialisation de chaque clé dans `keys.txt` |
+| `--delay <s>` | pause entre les comptes (mint) et entre les clés/sorties (verify, quota, screen) |
 | `--models` | affiche les identifiants des modèles gratuits |
 | `--strict-proxy` | n'envoie jamais de requête directe : le test en direct doit aussi passer par le pool (la variable d'env `TOKENHARBOR_STRICT=1` fait de même) |
 

@@ -65,6 +65,15 @@ function arg(name, fallback) {
   const v = process.argv[i + 1];
   return v && !v.startsWith('--') ? v : true;
 }
+// Delay between accounts (mint) and between keys/exits (verify, quota,
+// screen, router connect): --delay <seconds>, 0 by default. Parsed once,
+// read everywhere a bulk loop runs.
+function parseDelayMs(v) {
+  const s = parseFloat(v);
+  return Number.isFinite(s) && s > 0 ? Math.round(s * 1000) : 0;
+}
+const DELAY_MS = parseDelayMs(arg('delay', '0'));
+const DELAY_S = DELAY_MS / 1000;
 function pool() {
   const explicit = arg('pool', null);
   let file = explicit || process.env.TOKENHARBOR_PROXIES || null;
@@ -285,6 +294,7 @@ async function mailtrapBox(px, token) {
   let folder = arr.find((f) => f.name === 'tokenharbor');
   if (!folder) {
     const made = await req(`${api}/inbound/folders`, { px, method: 'POST', headers: { ...H, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'tokenharbor' }) });
+    if (made.status >= 300) throw new Error(`mailtrap folder ${errDetail(made)}`);
     folder = JSON.parse(made.text);
   }
   const made = await req(`${api}/inbound/folders/${folder.id}/inboxes`, {
@@ -294,7 +304,7 @@ async function mailtrapBox(px, token) {
     body: JSON.stringify({ name: `th-${rand(8)}` }),
   });
   const box = JSON.parse(made.text);
-  if (!box.address) throw new Error(`mailtrap inbox ${made.status} ${String(made.text).slice(0, 90)}`);
+  if (!box.address) throw new Error(`mailtrap inbox ${errDetail(made)}`);
   return { address: box.address, rail: 'mailtrap', api, token, id: box.id, px };
 }
 async function makeMailbox(px) {
@@ -401,7 +411,7 @@ async function discover(transport) {
   const deploy = (html.match(/data-dpl-id="([^"]+)"/) || [])[1];
   const action = (html.match(/\$ACTION_1:0" value="\{&quot;id&quot;:&quot;([^&]+)&quot;/) || [])[1];
   const actionKey = (html.match(/\$ACTION_KEY" value="([^"]+)"/) || [])[1];
-  if (!deploy || !action || !actionKey) throw new Error('could not read the signup form ids from the page');
+  if (!deploy || !action || !actionKey) throw new Error(`could not read the signup form ids from the page — ${errDetail(r)}`);
   return { deploy, action, actionKey, html };
 }
 // The field list is the browser's own submission, field for field (HAR
@@ -477,6 +487,40 @@ async function activity(transport, page) {
 
 // The panel's own view of this account's free tier, read right after the key
 // exists and logged in one line — the numbers that decide whether the key
+// One-line form of a string: whitespace collapsed, capped so a pathological
+// body cannot flood the log. Real API errors are a few hundred chars; the
+// cap only ever bites on markup dumps.
+function flatMsg(s, cap = 2000) {
+  const flat = String(s || '').replace(/\s+/g, ' ').trim();
+  return flat.length > cap ? `${flat.slice(0, cap)}… (+${flat.length - cap} more chars)` : flat;
+}
+
+// One-line rendering of a failed response: the status code plus the full
+// message the server sent, when it sent one. JSON bodies surface their
+// code/message fields; anything else is shown as plain text; HTML bodies
+// (challenge pages, error pages) are reduced to their <title> so a markup
+// dump never floods the log. A status of 0 (req() caught a network error
+// and put its message in text) reads as "no response <message>".
+function errDetail(r) {
+  const status = r && r.status ? r.status : 'no response';
+  const raw = String((r && r.text) || '');
+  if (!raw.trim()) return `${status} (empty response)`;
+  try {
+    const j = JSON.parse(raw);
+    if (j && typeof j === 'object') {
+      const msg = [j.message, j.error, j.detail].find((v) => typeof v === 'string' && v.trim());
+      const code = j.code != null ? `code=${j.code}` : '';
+      if (msg) return flatMsg(`${status} ${code ? `${code} — ` : ''}${msg}`);
+      return flatMsg(`${status} ${raw}`);
+    }
+  } catch (e) { /* not JSON — fall through to plain text */ }
+  if (/<!doctype html|<html/i.test(raw)) {
+    const m = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    return `${status} ${(m ? m[1].replace(/\s+/g, ' ').trim() : 'HTML response')} (no message in body)`;
+  }
+  return flatMsg(`${status} ${raw}`);
+}
+
 // rate-limits. Tool-created accounts rate-limit while manual ones do not
 // (HAR 2026-11-20), so every mint records its account's state here instead
 // of leaving the difference invisible. Best-effort: never fails the mint.
@@ -487,7 +531,7 @@ async function logFreeTier(transport, log) {
       timeoutMs: 20000,
     });
     if (r.status !== 200) {
-      log(`   free-tier read ${r.status}`);
+      log(`   free-tier read ${errDetail(r)}`);
       return null;
     }
     const j = JSON.parse(r.text);
@@ -504,7 +548,7 @@ async function logFreeTier(transport, log) {
     log(`   free-tier unlocked=${ft.unlocked} activated=${ft.activated} exhausted=${ft.exhausted} rpm_limit=${ft.rpm_limit} req_used=${ft.req_used} used_pct=${ft.used_pct}`);
     return ft;
   } catch (e) {
-    log(`   free-tier read failed (${String(e.message).slice(0, 70)})`);
+    log(`   free-tier read failed (${flatMsg(e.message)})`);
     return null;
   }
 }
@@ -522,7 +566,7 @@ function rateLimitInfo(c) {
   const limited = c.status === 429 || (c.status === 200 && /"code"\s*:\s*"rate_limit_exceeded"/.test(text));
   if (!limited) return null;
   const wait = Math.max(25, Number((text.match(/in (\d+) s/) || [])[1] || 25));
-  const msg = (text.match(/"message"\s*:\s*"([^"]{0,160})"/) || [])[1] || '';
+  const msg = (text.match(/"message"\s*:\s*"([^"]*)"/) || [])[1] || '';
   const detail = `${c.status === 429 ? '429' : '200 rate_limit_exceeded'}${msg ? ` — ${msg}` : ''}`;
   return { wait, detail };
 }
@@ -687,7 +731,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
     try {
       ctx.browserClient = await openBrowserClient({ px, log, headless: !!arg('headless', false), ua: UA, verbose: !!arg('verbose', false) });
     } catch (err) {
-      throw new Error(`cloudflare challenge not solved (${err.message.slice(0, 120)})`);
+      throw new Error(`cloudflare challenge not solved (${flatMsg(err.message)})`);
     }
     transport = ctx.browserClient;
     steps.challenge = 'browser';
@@ -709,18 +753,18 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
     res = await submitSignup({ transport, ids, fp, tz, email: mail.address, password });
     session = await transport.session();
     steps.signup = res.status;
-    refusal = (String(res.text).match(/"error":"([^"]{0,140})"/) || [])[1] || '';
+    refusal = (String(res.text).match(/"error":"([^"]*)"/) || [])[1] || '';
     // Next.js flight answers with references ("error":"$17"); resolve the row.
     const ref = /^\$(\d+)$/.exec(refusal);
     if (ref) {
-      const row = new RegExp('(?:^|[\s,{])' + ref[1] + ':\{"error":"([^"]{0,160})').exec(String(res.text));
+      const row = new RegExp('(?:^|[\s,{])' + ref[1] + ':\{"error":"([^"]*)').exec(String(res.text));
       refusal = (row && row[1]) || `reference ${refusal}`;
     }
     askedHuman = /human check|needCaptcha/i.test(res.text);
     if (!session && askedHuman) log('   panel asked for a human check — replaying the signup in Chrome');
     // A plain refusal ("too many sign-ups from this network", e-mail already used)
     // is not a captcha problem: the browser cannot help, so say what the panel said.
-    if (!session && !askedHuman) throw new Error(`signup refused: ${refusal || `status ${res.status}`} | ${String(res.text).replace(/\s+/g, ' ').slice(0, 120)}`);
+    if (!session && !askedHuman) throw new Error(`signup refused: ${refusal || errDetail(res)}`);
   }
   if (!session) {
     // Browser fallback: the widget's token and the session come from a real page.
@@ -753,7 +797,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
     consentSource = 'live';
   } catch (e) {
     consentText = fs.readFileSync(CONSENT_TEXT, 'utf8').trim();
-    log(`   consent text: live read failed (${e.message.slice(0, 70)}) — using ${path.basename(CONSENT_TEXT)}`);
+    log(`   consent text: live read failed (${flatMsg(e.message)}) — using ${path.basename(CONSENT_TEXT)}`);
   }
   steps.consentSource = consentSource;
   log(`   consent text ${consentSource} (${consentText.length} chars)`);
@@ -770,7 +814,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
   }
   steps.consent = consent;
   log(`   consent ${consent}`);
-  if (consent !== 200) throw new Error(`consent ${consent} ${r.text.slice(0, 80)} (shown_text source: ${consentSource} — the panel may have changed its consent text; open the dashboard once and press "Enable free models")`);
+  if (consent !== 200) throw new Error(`consent ${errDetail(r)} (shown_text source: ${consentSource} — the panel may have changed its consent text; open the dashboard once and press "Enable free models")`);
   const link = await waitLink(mail);
   steps.link = Boolean(link);
   if (!link) throw new Error('verification link did not arrive');
@@ -801,7 +845,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
   steps.key = r.status;
   log(`   key ${r.status}`);
   const key = (r.text.match(/thk_live_[A-Za-z0-9_-]{20,}/) || [])[0];
-  if (!key) throw new Error(`key ${r.status} ${r.text.slice(0, 120)}`);
+  if (!key) throw new Error(`key ${errDetail(r)}`);
   steps.activityKeysAfter = await activity(transport, '/dashboard/api-keys');
   log(`   activity /dashboard/api-keys ${steps.activityKeysAfter}`);
   steps.freeTier = await logFreeTier(transport, log);
@@ -843,7 +887,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
               timeoutMs: 180000,
             });
           } catch (e) {
-            log(`   chat attempt ${t + 1} failed after ${Math.round((Date.now() - attemptStart) / 1000)}s (${e.name || 'error'}: ${String(e.message || '').replace(/\s+/g, ' ').slice(0, 80)})`);
+            log(`   chat attempt ${t + 1} failed after ${Math.round((Date.now() - attemptStart) / 1000)}s (${e.name || 'error'}: ${flatMsg(e.message)})`);
             if (t === 5) throw e;
             continue;
           }
@@ -868,7 +912,7 @@ async function mintOneInner({ px, pool, index, total, log, ctx }) {
           ok = true;
           break;
         }
-        steps.lastChat = `${c.status} ${c.text.slice(0, 90)}`;
+        steps.lastChat = errDetail(c);
       }
       if (!ok) throw new Error(`chat-200 failed: ${steps.lastChat}`);
     }
@@ -907,6 +951,7 @@ Options
                   Without it the CLI runs direct.
   --headless      run the fallback browser headless (default: off-screen window)
   --verbose       show the local proxy's per-connection log (+conn / upstream / -conn)
+  --delay <s>     pause between accounts (mint) and between keys/exits (verify, quota, screen)
   --timeout <s>   per-account timeout (default 300)
   --help          this text
 
@@ -958,8 +1003,11 @@ function resetInFromHeaders(headers, nowMs = Date.now()) {
 async function checkQuota(px, log, reqFn = req) {
   const keys = keysFile();
   if (!keys.length) throw new Error(`no API keys in ${OUT}`);
+  if (DELAY_MS) log(`delay ${DELAY_S}s between keys`);
   let shown = 0;
-  for (const key of keys) {
+  for (let i = 0; i < keys.length; i++) {
+    if (i > 0 && DELAY_MS) await sleep(DELAY_MS);
+    const key = keys[i];
     const auth = { authorization: `Bearer ${key}` };
     // GET /v1/models first: if the gateway attaches the usage header there,
     // the check costs no quota. Otherwise one minimal chat call carries it.
@@ -969,6 +1017,7 @@ async function checkQuota(px, log, reqFn = req) {
     let status = 0;
     const m = await reqFn(`${BASE}/v1/models`, { px, headers: auth, timeoutMs: 30000 }).catch((e) => ({ status: 0, text: e.message }));
     status = m.status;
+    let last = m;
     pct = usedPctFromHeaders(m.headers);
     if (pct !== null) hdrs = m.headers;
     if (pct === null && m.status === 200) {
@@ -979,6 +1028,7 @@ async function checkQuota(px, log, reqFn = req) {
         timeoutMs: 120000,
       }).catch((e) => ({ status: 0, text: e.message }));
       status = c.status;
+      last = c;
       pct = usedPctFromHeaders(c.headers);
       if (pct !== null) hdrs = c.headers;
     }
@@ -988,9 +1038,12 @@ async function checkQuota(px, log, reqFn = req) {
       log(`${label} ${pct}% Usage${reset ? `   reset in (${reset})` : ''}`);
       shown++;
     }
-    else if (status === 429) log(`${label} rate limited`);
-    else if (status === 401 || status === 403) log(`${label} dead (${status})`);
-    else log(`${label} no usage header (${status || 'no response'})`);
+    // Error responses name their code and message; a plain 200 without the
+    // header is not an error, so its (large) body stays out of the log.
+    else if (status === 429) log(`${label} rate limited — ${errDetail(last)}`);
+    else if (status === 401 || status === 403) log(`${label} dead — ${errDetail(last)}`);
+    else if (!status) log(`${label} no usage header — ${errDetail(last)}`);
+    else log(`${label} no usage header (${status})`);
   }
   log(`${shown}/${keys.length} keys report usage`);
 }
@@ -998,8 +1051,11 @@ async function checkQuota(px, log, reqFn = req) {
 async function verifyKeys(px, log) {
   const keys = keysFile();
   if (!keys.length) throw new Error(`no API keys in ${OUT}`);
+  if (DELAY_MS) log(`delay ${DELAY_S}s between keys`);
   let live = 0;
-  for (const key of keys) {
+  for (let i = 0; i < keys.length; i++) {
+    if (i > 0 && DELAY_MS) await sleep(DELAY_MS);
+    const key = keys[i];
     const r = await req(`${BASE}/v1/chat/completions`, {
       px,
       method: 'POST',
@@ -1010,7 +1066,7 @@ async function verifyKeys(px, log) {
     const ok = r.status === 200;
     if (ok) live++;
     else fs.appendFileSync('keys-dead.txt', `${key} ${new Date().toISOString().slice(0, 10)} ${r.status}\n`);
-    log(`${key.slice(0, 14)}… ${ok ? 'live' : `dead (${r.status}) ${String(r.text).slice(0, 70)}`}`);
+    log(`${key.slice(0, 14)}… ${ok ? 'live' : `dead ${errDetail(r)}`}`);
   }
   log(`${live}/${keys.length} live`);
 }
@@ -1029,21 +1085,24 @@ async function verifyKeys(px, log) {
         return [];
       }
     })();
-    console.log(list.length ? list.join('\n') : `GET /v1/models → ${r.status} (a key is required)`);
+    console.log(list.length ? list.join('\n') : r.status === 200 ? 'GET /v1/models → 200 (no :free models listed)' : `GET /v1/models → ${errDetail(r)}`);
     return;
   }
   if (arg('screen', false)) {
     const list = px || [];
     if (!list.length) throw new Error('--screen needs --pool <file>');
+    if (DELAY_MS) log(`delay ${DELAY_S}s between exits`);
     let live = 0;
     let challenged = 0;
-    for (const p of list) {
+    for (let i = 0; i < list.length; i++) {
+      if (i > 0 && DELAY_MS) await sleep(DELAY_MS);
+      const p = list[i];
       const r = await req(BASE + '/login?mode=signup', { px: p, headers: { accept: 'text/html' }, timeoutMs: 20000 }).catch((e) => ({ status: 0, text: e.message }));
       const state = classifyScreen(r);
       if (state === 'live') live++;
       if (state === 'challenged') challenged++;
       // A challenged exit speaks for itself; only a dead one needs the reason.
-      log(`${p.host}:${p.port} ${state}${state === 'dead' ? ' ' + String(r.text || r.status).slice(0, 60) : ''}`);
+      log(`${p.host}:${p.port} ${state}${state === 'dead' ? ' ' + errDetail(r) : ''}`);
     }
     log(`${live}/${list.length} live, ${challenged} challenged (cloudflare), ${list.length - live - challenged} dead`);
     if (challenged) log('challenged exits are not dead: minting pre-solves the challenge in Chrome');
@@ -1070,6 +1129,10 @@ async function verifyKeys(px, log) {
   if (!fs.existsSync('proxies.txt') && !arg('pool', null)) log('proxy: direct (no proxies.txt, no --pool)');
   let minted = 0;
   for (let i = 1; i <= count; i++) {
+    if (i > 1 && DELAY_MS) {
+      log(`   waiting ${DELAY_S}s before the next account`);
+      await sleep(DELAY_MS);
+    }
     let r = null;
     let lastErr = null;
     // A pool line can die (or start demanding auth) between two requests: retry
@@ -1080,9 +1143,9 @@ async function verifyKeys(px, log) {
         break;
       } catch (e) {
         lastErr = e;
-        const retryable = /proxy CONNECT|ECONNRESET|socket hang up|ETIMEDOUT|EAI_AGAIN|tz unreadable|create another account from this network|Too many sign-ups|signup refused: status 200|cloudflare challenge/i.test(e.message);
+        const retryable = /proxy CONNECT|ECONNRESET|socket hang up|ETIMEDOUT|EAI_AGAIN|tz unreadable|create another account from this network|Too many sign-ups|signup refused: (status )?200|cloudflare challenge/i.test(e.message);
         if (!retryable || !px) break;
-        log(`   exit failed (${e.message.slice(0, 120)}) — retrying on another exit`);
+        log(`   exit failed (${flatMsg(e.message)}) — retrying on another exit`);
       }
     }
     try {

@@ -29,6 +29,7 @@ const defaults = {
   model: "deepseek-v4.1-flash:free",
   routerBase: 'http://localhost:20128',
   routerPassword: '123456',
+  delay: 0,
 };
 
 function loadConfig() {
@@ -61,6 +62,10 @@ const ask = (question, fallback) =>
     if (inputQueue.length) return done(inputQueue.shift());
     inputWaiters.push(done);
   });
+
+// The saved delay (seconds) as CLI flags; empty when it is 0 so runs
+// without a delay behave exactly as before.
+const delayArgs = (cfg) => (cfg.delay > 0 ? ['--delay', String(cfg.delay)] : []);
 
 function run(args, env = {}) {
   console.log('');
@@ -133,25 +138,33 @@ async function mintFlow(cfg) {
     console.log(`  ! ${cfg.proxyFile} not found — running WITHOUT a proxy (direct)`);
     console.log('    (put one exit per line there to route through proxies: http://host:port, socks5://host:port or host:port)');
   }
-  run(['--auto', '--count', String(cfg.count), ...(cfg.strictProxy ? ['--strict-proxy'] : []), ...(havePool ? ['--pool', cfg.proxyFile] : [])]);
+  run(['--auto', '--count', String(cfg.count), ...(cfg.strictProxy ? ['--strict-proxy'] : []), ...delayArgs(cfg), ...(havePool ? ['--pool', cfg.proxyFile] : [])]);
 }
 
 async function verifyFlow(cfg) {
   cfg.proxyFile = await ask('Proxy list file', cfg.proxyFile);
   saveConfig(cfg);
-  run(['--verify'], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
+  run(['--verify', ...delayArgs(cfg)], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
 }
 
 async function quotaFlow(cfg) {
   cfg.proxyFile = await ask('Proxy list file', cfg.proxyFile);
   saveConfig(cfg);
-  run(['--quota'], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
+  run(['--quota', ...delayArgs(cfg)], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
 }
 
 async function screenFlow(cfg) {
   cfg.proxyFile = await ask('Proxy list file to screen', cfg.proxyFile);
   saveConfig(cfg);
-  run(['--screen'], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
+  run(['--screen', ...delayArgs(cfg)], { ['TOKENHARBOR_PROXIES']: cfg.proxyFile });
+}
+
+async function settingsFlow(cfg) {
+  console.log('\n' + JSON.stringify(cfg, null, 2));
+  const d = parseFloat(await ask('Delay between accounts/keys in seconds (0 = none)', cfg.delay ?? 0));
+  cfg.delay = Number.isFinite(d) && d > 0 ? d : 0;
+  saveConfig(cfg);
+  console.log(`  delay saved: ${cfg.delay}s — it applies to minting, verify, quota, screen, and router connects`);
 }
 
 async function connectFlow(cfg) {
@@ -161,7 +174,7 @@ async function connectFlow(cfg) {
   saveConfig(cfg);
   console.log('');
   try {
-    await connectKeysFile({ base: cfg.routerBase, password: cfg.routerPassword });
+    await connectKeysFile({ base: cfg.routerBase, password: cfg.routerPassword, delayMs: (cfg.delay || 0) * 1000 });
   } catch (e) {
     if (!/no API keys/.test(e.message)) throw e;
     console.log(`  ! ${e.message}`);
@@ -177,7 +190,7 @@ async function connectFlowOmni(cfg) {
   saveConfig(cfg);
   console.log('');
   try {
-    await connectKeysFile({ base: cfg.routerBase, password: cfg.routerPassword });
+    await connectKeysFile({ base: cfg.routerBase, password: cfg.routerPassword, delayMs: (cfg.delay || 0) * 1000 });
   } catch (e) {
     if (!/no API keys/.test(e.message)) throw e;
     console.log(`  ! ${e.message}`);
@@ -203,7 +216,7 @@ async function main() {
   console.log('  1) Mint keys      — create one account per key and verify each with a live chat call');
   console.log('  2) Verify keys    — re-check every key in keys.txt with a live chat call');
   console.log('  3) Screen proxies — test your proxy list for exits that reach Token Harbor');
-  console.log('  4) Settings       — show what this launcher remembers');
+  console.log('  4) Settings       — show settings and set the delay between accounts/keys');
   console.log('  5) Help           — CLI options and notes');
   console.log('  6) Connect to 9Router — register the keys in keys.txt with a local 9Router');
   console.log('  7) Connect to OmniRoute — register the keys in keys.txt with a local OmniRoute');
@@ -214,7 +227,7 @@ async function main() {
   if (choice === '1') await mintFlow(cfg);
   else if (choice === '2') await verifyFlow(cfg);
   else if (choice === '3') await screenFlow(cfg);
-  else if (choice === '4') console.log('\n' + JSON.stringify(cfg, null, 2));
+  else if (choice === '4') await settingsFlow(cfg);
   else if (choice === '5') run(['--help']);
   else if (choice === '6') await connectFlow(cfg);
   else if (choice === '7') await connectFlowOmni(cfg);

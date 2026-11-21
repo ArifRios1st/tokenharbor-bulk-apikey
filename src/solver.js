@@ -34,6 +34,14 @@ const path = require('path');
 const BASE = 'https://tokenharbor.ai';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// One-line form of a string: whitespace collapsed, capped so a pathological
+// page cannot flood the log. (Same helper as cli.js flatMsg; solver.js is a
+// separate module and cli.js has no exports.)
+function flatMsg(s, cap = 2000) {
+  const flat = String(s || '').replace(/\s+/g, ' ').trim();
+  return flat.length > cap ? `${flat.slice(0, cap)}… (+${flat.length - cap} more chars)` : flat;
+}
+
 /** True when a navigation error is only a timeout: the page may still be
  * loading in the background, so the caller can keep watching instead of
  * failing. A net::ERR_* is a real failure. */
@@ -248,7 +256,7 @@ async function proxyAuth(page, px, log = null) {
         requestId: e.requestId,
         authChallengeResponse: { response: 'ProvideCredentials', username: px.username, password: px.password || '' },
       })
-      .catch((err) => log && log(`   proxy auth continue failed: ${String(err.message).split('\n')[0].slice(0, 120)}`));
+      .catch((err) => log && log(`   proxy auth continue failed: ${flatMsg(err.message)}`));
   });
 }
 
@@ -397,7 +405,7 @@ async function signupInBrowser({ px = null, email, password, log = () => {}, hea
       // A timeout is not a failure: the page keeps loading in the background
       // and the selector wait below covers it. Only a net::ERR_* fails here.
       if (!isNavigationTimeout(e)) {
-        return { ok: false, why: `browser could not load the page (${String(e.message).slice(0, 200)})` };
+        return { ok: false, why: `browser could not load the page (${flatMsg(e.message)})` };
       }
       log && log('   signup page still loading after 60s, watching for the form anyway');
     }
@@ -477,9 +485,9 @@ async function signupInBrowser({ px = null, email, password, log = () => {}, hea
     }
     const cookies = await page.cookies();
     const hasSession = cookies.some((c) => /^sb-auth-auth-token/.test(c.name));
-    const text = await page.evaluate(() => document.body.innerText.slice(0, 300)).catch(() => '');
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
     const ok = left && hasSession;
-    return { ok, why: ok ? '' : left ? 'left the signup page without a session cookie' : String(text).replace(/\s+/g, ' ').slice(0, 120), cookies };
+    return { ok, why: ok ? '' : left ? 'left the signup page without a session cookie' : flatMsg(text, 500), cookies };
   } finally {
     await browser.close().catch(() => {});
   }
@@ -604,7 +612,7 @@ async function openBrowserClient({ px = null, log = () => {}, headless = false, 
       // A timeout is not a failure: the page keeps loading in the background
       // and the challenge wait below covers it. Only a net::ERR_* fails here.
       if (!isNavigationTimeout(e)) {
-        throw new Error(`browser could not load the page (${String(e.message).slice(0, 200)})`);
+        throw new Error(`browser could not load the page (${flatMsg(e.message)})`);
       }
       log && log('   challenge page still loading after 30s, watching for the challenge anyway');
     }

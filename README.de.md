@@ -225,6 +225,7 @@ node src/cli.js --help
 | `--screen` | den Pool gegen das Panel testen und pro Exit live / challenged (cloudflare) / tot ausgeben; challenged Exits können trotzdem minten, das Minting läuft auf ihnen in Chrome |
 | `--verify` | `keys.txt` live verifizieren; tote Schlüssel werden nach `keys-dead.txt` geschrieben |
 | `--quota` | die Free-Tier-Nutzung (`x-th-free-used-pct`) und die Reset-Zeit jedes Schlüssels in `keys.txt` anzeigen |
+| `--delay <s>` | Pause zwischen Konten (mint) und zwischen Schlüsseln/Exits (verify, quota, screen) |
 | `--models` | die IDs der kostenlosen Modelle ausgeben |
 | `--strict-proxy` | niemals eine direkte Anfrage senden: Auch das Live-Gate muss über den Pool laufen (Env `TOKENHARBOR_STRICT=1` bewirkt dasselbe) |
 
