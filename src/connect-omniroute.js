@@ -26,6 +26,7 @@
  *   --prefix <slug>    provider prefix in OmniRoute (default tokenharbor)
  *   --base-url <url>   provider base URL        (default https://tokenharbor.ai/v1)
  *   --model <id>       connection default model (default: provider's default model)
+ *   --delay <s>        pause between key registrations (default 0)
  *
  * Zero dependencies. Node.js >= 18.
  */
@@ -34,6 +35,8 @@ const fs = require('fs');
 const path = require('path');
 
 const UA = 'tokenharbor-bulk-omniroute-connector/1.0'
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const DEFAULTS = {
   base: 'http://localhost:20128',
@@ -123,6 +126,7 @@ async function connectKeys({
   prefix = DEFAULTS.prefix,
   baseUrl = DEFAULTS.baseUrl,
   defaultModel = DEFAULTS.defaultModel,
+  delayMs = 0,
 } = {}) {
   const list = (keys || []).map((k) => String(k).trim()).filter(Boolean);
   if (!list.length) throw new Error('--api-key is required (or put your keys in keys.txt)');
@@ -132,6 +136,7 @@ async function connectKeys({
   const node = await ensureNode(url, cookie, { name, prefix, baseUrl });
   const out = [];
   for (let i = 0; i < list.length; i++) {
+    if (i > 0 && delayMs > 0) await sleep(delayMs);
     const connName = `${prefix}-${String(i + 1).padStart(3, '0')}`;
     out.push(await ensureConnection(url, cookie, { nodeId: node.id, name: connName, apiKey: list[i], defaultModel }));
   }
@@ -171,6 +176,7 @@ function parseRouterArgs(argv = process.argv.slice(2)) {
     const i = argv.indexOf(`--${name}`);
     return i === -1 ? undefined : argv[i + 1];
   };
+  const delay = parseFloat(arg('delay'));
   return {
     base: arg('base'),
     password: arg('password'),
@@ -179,6 +185,7 @@ function parseRouterArgs(argv = process.argv.slice(2)) {
     prefix: arg('prefix'),
     baseUrl: arg('base-url'),
     defaultModel: arg('model'),
+    delayMs: Number.isFinite(delay) && delay > 0 ? Math.round(delay * 1000) : 0,
   };
 }
 
